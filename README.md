@@ -1,79 +1,107 @@
-# BulkMail: Send Emails to a List
+# BulkMail
 
-A small full-stack app for sending the same message to many people. Upload an Excel file with email addresses, type your message and send.
+Send one email to many people from an Excel or CSV list. Each person gets their own mail, with their own name in it.
+Simple, clean design in an Apple style.
+
+- **Frontend:** React 19, Vite, Tailwind CSS (`Frontend/`)
+- **Backend:** Node.js, Express 5, Nodemailer with Gmail, MongoDB (optional) (`Backend/`)
 
 ## How it works
 
-1. Upload an Excel file (`.xlsx`) with one email address per row in **column A**.
-2. The app shows how many emails were found.
-3. Type your message and click **Send**.
-4. The backend sends the mails one by one using Gmail through Nodemailer.
+1. **Connect your Gmail** on the website: your name, Gmail address and App Password. It is checked once and then **saved only in your browser**, so you are not asked again on that device. **Sign out** (avatar at the top right) removes it.
+2. **Recipients:** drop an Excel (`.xlsx`, `.xls`) or CSV file, or type/paste addresses (`Arun Kumar <arun@gmail.com>` keeps the name).
+   - The email and name columns are found by themselves ("Email", "Mail ID", "Name", "Student Name"…).
+   - Duplicates are skipped; addresses that are not valid are shown in red with a **Remove** button.
+   - Each person is shown with a round initial, name and address. Search, remove one, add another file, export.
+3. **Message:** From, Subject and the message, like in the Mail app. **Name** / **Email** buttons add `{{name}}` / `{{email}}`, filled in for each person ("Hi {{name}}," becomes "Hi Arun,").
+4. **Preview:** the mail as it will look in the inbox. Use ‹ › to see it for each person.
+5. **Send** from the bar at the bottom. A progress circle and bar show the sending; afterwards you see what failed and can **Try again**.
+6. **Sent** tab: past mails with results. **Use again** copies one into a new message.
 
-The Gmail account details are stored in a MongoDB collection (`bulkmail`) instead of the code.
+The draft (subject, message, list) is kept in the browser if you close the page.
 
-## Tech Stack
+### About the saved Gmail login
 
-| Part | Technology |
-|---|---|
-| Frontend | React 19, Vite, Tailwind CSS 4, Axios, SheetJS (`xlsx`) |
-| Backend | Node.js, Express 5, Nodemailer, Mongoose |
-| Database | MongoDB |
+- The App Password is stored in the browser's local storage on your device, as asked. Anyone using that browser profile could read it, so **Sign out** on shared computers.
+- It is sent to the BulkMail backend with each send, used for that send only, and **never saved or logged** on the server.
+- When the site is online, use **https** for both frontend and backend.
+- An App Password can be removed any time at <https://myaccount.google.com/apppasswords>.
 
-## Project Structure
+### Getting a Gmail App Password
 
-```
-├── Frontend/    # React + Vite app
-└── Backend/     # Express API (index.js)
-```
+1. Turn on 2-Step Verification for the Google account.
+2. Open <https://myaccount.google.com/apppasswords>, create one (name it "BulkMail"), and copy the 16 letters.
 
-## Getting Started
+Your normal Gmail password does not work. Gmail lets a normal account send to about **500 people a day**.
 
-**Prerequisites:** Node.js 18+, a MongoDB database, and a Gmail account with an [App Password](https://support.google.com/accounts/answer/185833).
-
-### 1. Database
-
-In your MongoDB database, add one document to a collection named `bulkmail` with your Gmail login:
-
-```json
-{ "user": "your_email@gmail.com", "pass": "your_gmail_app_password" }
-```
-
-### 2. Backend
+## Backend
 
 ```bash
 cd Backend
 npm install
+cp .env.example .env     # on Windows: copy .env.example .env
 ```
 
-Set your own MongoDB connection string in `index.js`, ideally read from an environment variable, then run:
+Fill in `Backend/.env`:
+
+| Setting | What it is |
+|---------|------------|
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | Optional. Only if the server should always send from one Gmail without asking on the website |
+| `SENDER_NAME` | Sender name used with that Gmail |
+| `MONGODB_URI` | Optional. MongoDB Atlas address for the send history. Empty = history is kept until the server restarts |
+| `CLIENT_ORIGIN` | Address of the frontend (default `http://localhost:5173`) |
+| `MAIL_DRY_RUN` | `true` = test mode, nothing is sent |
+| `MAX_RECIPIENTS` | Most addresses per send (default 500) |
+| `ACCESS_KEY` | Optional password for the page |
+| `PORT` | Default 5000 |
 
 ```bash
-node index.js
+npm start        # or: npm run dev  (restarts on changes)
 ```
 
-The API runs on `http://localhost:5000`.
+It prints whether MongoDB (and the optional Gmail in `.env`) worked.
 
-### 3. Frontend
+## Frontend
 
 ```bash
 cd Frontend
 npm install
-npm run dev
+npm run dev      # http://localhost:5173
 ```
 
-Open the URL shown in the terminal (usually `http://localhost:5173`).
+If the backend is not on `http://localhost:5000`, create `Frontend/.env` with `VITE_API_URL=https://your-backend-address` (see `Frontend/.env.example`).
 
 ## API
 
-`POST /sendmail`
+| Method | Path | What it does |
+|--------|------|--------------|
+| GET | `/api/status` | Test mode, database, limits, access key needed |
+| POST | `/api/gmail/verify` | Checks a Gmail login: `{ user, pass, name }` |
+| POST | `/api/campaigns` | Start a send: `{ subject, message, recipients: [{ email, name }], gmail: { user, pass, name } }` |
+| GET | `/api/campaigns/:id/progress` | Progress of a running send |
+| GET | `/api/campaigns` | Send history |
+| DELETE | `/api/campaigns/:id` | Remove one from the history |
 
-```json
-{ "msg": "Your message", "emailList": ["a@example.com", "b@example.com"] }
+When `ACCESS_KEY` is set, send it in the `x-access-key` header.
+
+## Put it online
+
+- **Backend:** Render, Railway or similar. Start command `npm start`, and add the `.env` values in the host's environment settings. Set `CLIENT_ORIGIN` to the frontend's address. Set an `ACCESS_KEY` so strangers cannot use your server (and, if set, your `.env` Gmail).
+- **Frontend:** Vercel or Netlify. Root folder `Frontend`, build `npm run build`, output `dist`, and set `VITE_API_URL` to the backend's address.
+
+## Project structure
+
 ```
-
-Returns `true` if every mail was sent, otherwise `false`.
-
-## Notes
-
-- Never commit your MongoDB connection string or Gmail App Password. Use a `.env` file and add it to `.gitignore`.
-- Gmail limits how many emails you can send per day. Use this only for people who agreed to receive your emails.
+Backend/
+  index.js             starts the server
+  src/config.js        reads .env
+  src/app.js           API routes, checks, access key
+  src/mailer.js        checks Gmail logins, fills {{name}}, sends a few at a time
+  src/store.js         send history (MongoDB or memory)
+Frontend/src/
+  App.jsx              page, top bar, send bar, progress
+  components/          ConnectGmail, Recipients, Compose (+ Preview), SendPanel, History, ui (icons, avatar)
+  lib/gmail.js         the Gmail login saved in the browser
+  lib/api.js           calls to the backend
+  lib/recipients.js    reading Excel/CSV/pasted addresses
+```
