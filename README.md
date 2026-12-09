@@ -34,7 +34,32 @@ The draft (subject, message, list) is kept in the browser if you close the page.
 
 Your normal Gmail password does not work. Gmail lets a normal account send to about **500 people a day**.
 
-## Backend
+## Quick start
+
+Needs Node.js 22.12 or newer. From the `BulkMail` folder:
+
+```bash
+npm run setup    # first time: installs Backend and Frontend packages
+npm run dev      # starts both; open http://localhost:5173 (Ctrl+C stops both)
+```
+
+## Looking after the project
+
+| Command (from the `BulkMail` folder) | What it does |
+|---|---|
+| `npm run dev` | Starts backend and frontend together |
+| `npm run check` | Lints and builds. Run it before you commit |
+| `npm run outdated` | Lists packages that have newer versions |
+| `npm run update` | Installs the safe (non-major) updates, fixes security warnings, then runs the check |
+
+**On GitHub, this happens by itself:**
+
+- **Check** (`.github/workflows/ci.yml`): after every push and on every pull request, GitHub installs, lints, builds, starts the backend in test mode and looks for security problems. A green ✓ next to the commit means nothing is broken; a red ✗ links to what failed.
+- **Dependabot** (`.github/dependabot.yml`): every Monday it opens pull requests with package updates. Small updates come together in one pull request, big ones one by one. If the Check is green, press **Merge**, then run `git pull` here.
+
+A big (major) update can change how a package works. If its Check is red, leave it open and update it on your computer, where you can test it.
+
+## Backend (by hand)
 
 ```bash
 cd Backend
@@ -61,7 +86,7 @@ npm start        # or: npm run dev  (restarts on changes)
 
 It prints whether MongoDB (and the optional Gmail in `.env`) worked.
 
-## Frontend
+## Frontend (by hand)
 
 ```bash
 cd Frontend
