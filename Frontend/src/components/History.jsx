@@ -9,23 +9,36 @@ const when = (d) => {
   return today ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
+const fetchHistory = () =>
+  getHistory().then(
+    (items) => ({ ok: true, items }),
+    (err) => ({ ok: false, error: errorText(err) }),
+  );
+
 export default function History({ refreshKey, onReuse, notify, database }) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState(null);
 
-  const load = useCallback(async () => {
-    try {
-      setItems(await getHistory());
+  const show = useCallback((result) => {
+    if (result.ok) {
+      setItems(result.items);
       setError('');
-    } catch (err) {
-      setError(errorText(err));
+    } else {
+      setError(result.error);
     }
   }, []);
 
+  const load = () => fetchHistory().then(show);
+
+  // load the list when the page opens and after each send
   useEffect(() => {
-    load();
-  }, [load, refreshKey]);
+    let live = true;
+    fetchHistory().then((r) => live && show(r));
+    return () => {
+      live = false;
+    };
+  }, [show, refreshKey]);
 
   const remove = async (c) => {
     if (!window.confirm(`Delete “${c.subject}” from Sent?`)) return;

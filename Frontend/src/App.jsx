@@ -24,6 +24,12 @@ const playIntro = () => {
   }
 };
 
+const fetchStatus = () =>
+  getStatus().then(
+    (status) => ({ ok: true, status }),
+    (err) => ({ ok: false, error: errorText(err) }),
+  );
+
 const loadDraft = () => {
   try {
     const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
@@ -65,20 +71,28 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 4000);
   }, []);
 
-  const loadStatus = useCallback(async () => {
-    try {
-      setStatus(await getStatus());
+  const showStatus = useCallback((result) => {
+    if (result.ok) {
+      setStatus(result.status);
       setOffline('');
-    } catch (err) {
-      setOffline(errorText(err));
+    } else {
+      setOffline(result.error);
     }
   }, []);
 
+  const loadStatus = useCallback(() => fetchStatus().then(showStatus), [showStatus]);
+
+  // ask the server how it is set up, now and every 30 seconds
   useEffect(() => {
-    loadStatus();
-    const t = setInterval(loadStatus, 30000);
-    return () => clearInterval(t);
-  }, [loadStatus]);
+    let live = true;
+    const check = () => fetchStatus().then((r) => live && showStatus(r));
+    check();
+    const t = setInterval(check, 30000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [showStatus]);
 
   // keep the draft if the page is closed
   useEffect(() => {

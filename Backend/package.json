@@ -11,10 +11,10 @@
   "license": "ISC",
   "description": "BulkMail API: sends one email to many people with Gmail",
   "dependencies": {
-    "cors": "^2.8.5",
-    "express": "^5.1.0",
-    "mongoose": "^8.16.1",
-    "nodemailer": "^7.0.4"
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "mongoose": "^9.13.3",
+    "nodemailer": "^10.6.5"
   },
   "engines": {
     "node": ">=20.12"
