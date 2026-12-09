@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { deleteCampaign, errorText, getHistory } from '../lib/api';
+import { errorText } from '../lib/api';
+import { listSent, removeSent } from '../lib/history';
 import { downloadFile, toCsv } from '../lib/recipients';
 import { IconChevron } from './ui';
 
@@ -9,8 +10,8 @@ const when = (d) => {
   return today ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
-const fetchHistory = () =>
-  getHistory().then(
+const fetchHistory = (database) =>
+  listSent(database).then(
     (items) => ({ ok: true, items }),
     (err) => ({ ok: false, error: errorText(err) }),
   );
@@ -29,21 +30,21 @@ export default function History({ refreshKey, onReuse, notify, database }) {
     }
   }, []);
 
-  const load = () => fetchHistory().then(show);
+  const load = () => fetchHistory(database).then(show);
 
   // load the list when the page opens and after each send
   useEffect(() => {
     let live = true;
-    fetchHistory().then((r) => live && show(r));
+    fetchHistory(database).then((r) => live && show(r));
     return () => {
       live = false;
     };
-  }, [show, refreshKey]);
+  }, [show, refreshKey, database]);
 
   const remove = async (c) => {
     if (!window.confirm(`Delete “${c.subject}” from Sent?`)) return;
     try {
-      await deleteCampaign(c.id);
+      await removeSent(database, c.id);
       setItems((list) => list.filter((x) => x.id !== c.id));
       setOpen(null);
     } catch (err) {
@@ -56,7 +57,7 @@ export default function History({ refreshKey, onReuse, notify, database }) {
       <div className="mb-6 flex items-end justify-between">
         <div>
           <h1 className="text-[34px] font-semibold tracking-tight">Sent</h1>
-          {!database && <p className="text-[13px] text-ink-2">Kept until the server restarts.</p>}
+          {!database && <p className="text-[13px] text-ink-2">Saved in this browser.</p>}
         </div>
         <button type="button" onClick={load} className="text-[15px] text-blue hover:underline">
           Refresh

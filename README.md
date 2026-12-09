@@ -102,17 +102,25 @@ If the backend is not on `http://localhost:5000`, create `Frontend/.env` with `V
 |--------|------|--------------|
 | GET | `/api/status` | Test mode, database, limits, access key needed |
 | POST | `/api/gmail/verify` | Checks a Gmail login: `{ user, pass, name }` |
-| POST | `/api/campaigns` | Start a send: `{ subject, message, recipients: [{ email, name }], gmail: { user, pass, name } }` |
-| GET | `/api/campaigns/:id/progress` | Progress of a running send |
-| GET | `/api/campaigns` | Send history |
+| POST | `/api/send` | Send one batch (at most 20): `{ subject, message, recipients: [{ email, name }], gmail: { user, pass, name } }` → `{ sent, failed }` |
+| POST | `/api/campaigns` | Save a finished send in the history (MongoDB) |
+| GET | `/api/campaigns` | Send history (MongoDB) |
 | DELETE | `/api/campaigns/:id` | Remove one from the history |
 
 When `ACCESS_KEY` is set, send it in the `x-access-key` header.
 
-## Put it online
+## Put it online (Vercel)
 
-- **Backend:** Render, Railway or similar. Start command `npm start`, and add the `.env` values in the host's environment settings. Set `CLIENT_ORIGIN` to the frontend's address. Set an `ACCESS_KEY` so strangers cannot use your server (and, if set, your `.env` Gmail).
-- **Frontend:** Vercel or Netlify. Root folder `Frontend`, build `npm run build`, output `dist`, and set `VITE_API_URL` to the backend's address.
+Frontend and backend deploy together as **one Vercel project** (`vercel.json`, Vercel Services):
+
+- `/api/*` goes to the backend (`Backend/index.js`, Express); everything else goes to the frontend (`Frontend`, Vite).
+- Both share one domain, so the page calls `/api` on its own address: no `VITE_API_URL` or `CLIENT_ORIGIN` needed.
+- Mails go out in batches of 20: the page sends one batch, waits for the answer, then sends the next. Each request ends in a few seconds, which fits Vercel's short-lived functions.
+- Sent history is saved in MongoDB when `MONGODB_URI` is set, otherwise in each visitor's browser.
+
+In Vercel, import the GitHub repository with Root Directory `./` and Application Preset **Services**. Environment variables (all optional): `ACCESS_KEY` (recommended, so strangers cannot use your site), `MONGODB_URI`, `MAX_RECIPIENTS`, `GMAIL_USER` / `GMAIL_APP_PASSWORD`.
+
+The backend can also run on its own (Render, Railway): start command `npm start`, set `CLIENT_ORIGIN` to the frontend's address, and build the frontend with `VITE_API_URL` set to the backend's address.
 
 ## Project structure
 

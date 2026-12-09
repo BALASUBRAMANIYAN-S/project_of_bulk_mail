@@ -7,6 +7,9 @@ const mailer = require('./mailer');
 
 const app = express();
 
+// on Vercel the real visitor address comes from Vercel's proxy; needed for the per-visitor limits
+if (process.env.VERCEL) app.set('trust proxy', true);
+
 app.use(
   cors({
     origin: (origin, done) => done(null, !origin || config.clientOrigins.includes(origin) || config.clientOrigins.includes('*')),
@@ -30,16 +33,24 @@ const requireKey = (req, res, next) => {
   res.status(401).json({ error: 'Wrong or missing access key.' });
 };
 
-// a very small limit so the endpoint can't be used to hammer Gmail
-const recentSends = new Map();
-const sendLimit = (req, res, next) => {
-  const now = Date.now();
-  const list = (recentSends.get(req.ip) || []).filter((t) => now - t < 60_000);
-  if (list.length >= 5) return res.status(429).json({ error: 'Too many sends. Wait a minute and try again.' });
-  list.push(now);
-  recentSends.set(req.ip, list);
-  next();
+// a small limit per visitor so the server can't be used to hammer Gmail
+const limiter = (perMinute) => {
+  const seen = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    const list = (seen.get(req.ip) || []).filter((t) => now - t < 60_000);
+    if (list.length >= perMinute) return res.status(429).json({ error: 'Too many requests. Wait a minute and try again.' });
+    list.push(now);
+    seen.set(req.ip, list);
+    next();
+  };
 };
+const verifyLimit = limiter(5);
+const batchLimit = limiter(40); // 40 batches of 20 = 800 mails a minute at most
+
+// the page sends the list in small batches, so each request ends quickly
+// (this is what lets the backend run as a short serverless function, e.g. on Vercel)
+const BATCH_SIZE = 20;
 
 const cleanRecipients = (list) => {
   const seen = new Set();
@@ -60,9 +71,15 @@ const cleanRecipients = (list) => {
   return { good, bad };
 };
 
-/* ---------- live progress of running sends ---------- */
-
-const jobs = new Map(); // id -> { status, total, sent, failed }
+const checkMail = (body) => {
+  const subject = String(body?.subject || '').trim();
+  const message = String(body?.message || '').trim();
+  if (!subject) return { error: 'Write a subject.' };
+  if (subject.length > 200) return { error: 'The subject is too long (200 letters at most).' };
+  if (!message) return { error: 'Write a message.' };
+  if (message.length > 20000) return { error: 'The message is too long (20,000 letters at most).' };
+  return { subject, message };
+};
 
 /* ---------- routes ---------- */
 
@@ -76,6 +93,7 @@ app.get('/api/status', (req, res) => {
     serverGmail: server.ready && !config.dryRun ? config.gmailUser : '', // a login set in .env, so the page need not ask
     database: store.dbReady(),
     maxRecipients: config.maxRecipients,
+    batchSize: BATCH_SIZE,
     keyRequired: Boolean(config.accessKey),
   });
 });
@@ -83,7 +101,7 @@ app.get('/api/status', (req, res) => {
 app.post('/api/check-key', requireKey, (req, res) => res.json({ ok: true }));
 
 // checks a Gmail login from the website before it is saved in the browser
-app.post('/api/gmail/verify', requireKey, sendLimit, async (req, res) => {
+app.post('/api/gmail/verify', requireKey, verifyLimit, async (req, res) => {
   const login = mailer.cleanLogin(req.body);
   if (!login) return res.status(400).json({ error: 'Enter the Gmail address and the App Password.' });
   const result = await mailer.verifyLogin(login);
@@ -91,53 +109,46 @@ app.post('/api/gmail/verify', requireKey, sendLimit, async (req, res) => {
   res.json({ ok: true, user: login.user, dryRun: config.dryRun });
 });
 
-app.post('/api/campaigns', requireKey, sendLimit, async (req, res) => {
-  const subject = String(req.body?.subject || '').trim();
-  const message = String(req.body?.message || '').trim();
-  const { good, bad } = cleanRecipients(req.body?.recipients);
-
-  if (!subject) return res.status(400).json({ error: 'Write a subject.' });
-  if (subject.length > 200) return res.status(400).json({ error: 'The subject is too long (200 letters at most).' });
-  if (!message) return res.status(400).json({ error: 'Write a message.' });
-  if (message.length > 20000) return res.status(400).json({ error: 'The message is too long (20,000 letters at most).' });
+// sends one batch and answers when it is done: { sent, failed: [{ email, error }] }
+app.post('/api/send', requireKey, batchLimit, async (req, res) => {
+  const mail = checkMail(req.body);
+  if (mail.error) return res.status(400).json({ error: mail.error });
+  const { good } = cleanRecipients(req.body?.recipients);
   if (!good.length) return res.status(400).json({ error: 'Add at least one valid email address.' });
-  if (good.length > config.maxRecipients) return res.status(400).json({ error: `Too many addresses: ${good.length}. The limit is ${config.maxRecipients} per send.` });
+  if (good.length > BATCH_SIZE) return res.status(400).json({ error: `Send at most ${BATCH_SIZE} addresses per request.` });
 
   // the login from the website wins; otherwise the one in .env
   let login = mailer.cleanLogin(req.body?.gmail);
   if (!login && mailer.getServerStatus().ready) login = mailer.serverLogin();
   if (!login && config.dryRun) login = { user: 'test@example.com', pass: '', name: 'BulkMail' };
   if (!login) return res.status(400).json({ error: 'Connect a Gmail account first.' });
-  if (!config.dryRun && req.body?.gmail) {
-    const check = await mailer.verifyLogin(login);
-    if (!check.ok) return res.status(400).json({ error: check.error });
-  }
 
-  const campaign = await store.saveCampaign({ subject, message, sender: login.user, status: 'sending', dryRun: config.dryRun, total: good.length, sent: 0, failed: [] });
-  const job = { id: campaign.id, status: 'sending', total: good.length, sent: 0, failed: [], skipped: bad };
-  jobs.set(job.id, job);
-  res.status(202).json(job);
-
-  // keep sending after the reply; the page asks for progress
   try {
-    const result = await mailer.sendAll(login, { subject, message }, good, ({ sent, failed }) => {
-      job.sent = sent;
-      job.failed = failed;
-    });
-    Object.assign(job, result, { status: result.sent === 0 ? 'failed' : 'done' });
+    res.json(await mailer.sendAll(login, mail, good, () => {}));
   } catch (err) {
-    console.error('Send stopped:', err.message);
-    job.status = 'failed';
+    console.error('Batch stopped:', err.message);
+    res.status(502).json({ error: 'Sending stopped. Try again.' });
   }
-  await store.updateCampaign(job.id, { status: job.status, sent: job.sent, failed: job.failed, finishedAt: new Date() });
-  console.log(`Campaign ${job.id}: ${job.sent} sent, ${job.failed.length} failed${config.dryRun ? ' (dry run)' : ''}.`);
-  setTimeout(() => jobs.delete(job.id), 30 * 60_000); // forget progress after 30 minutes
 });
 
-app.get('/api/campaigns/:id/progress', requireKey, (req, res) => {
-  const job = jobs.get(req.params.id);
-  if (!job) return res.status(404).json({ error: 'This send is not running any more. See the history.' });
-  res.json(job);
+// saves a finished send in the history (MongoDB, or memory when there is none)
+app.post('/api/campaigns', requireKey, async (req, res) => {
+  const mail = checkMail(req.body);
+  if (mail.error) return res.status(400).json({ error: mail.error });
+  const num = (v) => Math.max(0, Math.min(100000, Number(v) || 0));
+  const failed = (Array.isArray(req.body?.failed) ? req.body.failed : []).slice(0, 2000).map((f) => ({ email: String(f?.email || '').slice(0, 254), error: String(f?.error || '').slice(0, 200) }));
+  const campaign = await store.saveCampaign({
+    ...mail,
+    sender: String(req.body?.sender || '').slice(0, 254),
+    status: req.body?.status === 'failed' ? 'failed' : 'done',
+    dryRun: config.dryRun,
+    total: num(req.body?.total),
+    sent: num(req.body?.sent),
+    failed,
+    finishedAt: new Date(),
+  });
+  console.log(`Send saved: ${campaign.sent} sent, ${campaign.failed.length} failed${config.dryRun ? ' (dry run)' : ''}.`);
+  res.status(201).json(campaign);
 });
 
 app.get('/api/campaigns', requireKey, async (req, res) => {
@@ -145,7 +156,6 @@ app.get('/api/campaigns', requireKey, async (req, res) => {
 });
 
 app.delete('/api/campaigns/:id', requireKey, async (req, res) => {
-  if (jobs.get(req.params.id)?.status === 'sending') return res.status(409).json({ error: 'Wait until this send has finished.' });
   const ok = await store.deleteCampaign(req.params.id).catch(() => false);
   if (!ok) return res.status(404).json({ error: 'Not found.' });
   res.json({ ok: true });

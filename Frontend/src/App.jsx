@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { API_URL, checkKey, errorText, getAccessKey, getProgress, getStatus, setAccessKey, startCampaign } from './lib/api';
+import { SERVER_NAME, checkKey, errorText, getAccessKey, getStatus, sendBatch, setAccessKey } from './lib/api';
+import { addSent } from './lib/history';
 import { clearGmail, loadGmail } from './lib/gmail';
 import { makeEntry } from './lib/recipients';
 import ConnectGmail from './components/ConnectGmail';
@@ -12,6 +13,9 @@ import MailIcon3D from './components/MailIcon3D';
 import Intro from './components/Intro';
 
 const DRAFT_KEY = 'bulkmail-draft';
+
+// errors that mean the rest of the list would fail too
+const STOP_ERRORS = /did not accept|daily sending limit|Could not reach/i;
 
 // the opening animation plays once each time the site is opened (not on every reload)
 const playIntro = () => {
@@ -102,21 +106,6 @@ export default function App() {
     return () => clearTimeout(t);
   }, [subject, message, recipients, source]);
 
-  // follow a running send
-  useEffect(() => {
-    if (job?.status !== 'sending') return;
-    const t = setTimeout(async () => {
-      try {
-        const next = await getProgress(job.id);
-        setJob(next);
-        if (next.status !== 'sending') setHistoryKey((k) => k + 1);
-      } catch (err) {
-        setJob((j) => ({ ...j, status: 'failed' }));
-        notify(errorText(err), 'bad');
-      }
-    }, 700);
-    return () => clearTimeout(t);
-  }, [job, notify]);
 
   const valid = useMemo(() => recipients.filter((r) => r.valid), [recipients]);
   const max = status?.maxRecipients || 500;
@@ -133,18 +122,44 @@ export default function App() {
   const send = async () => {
     const who = `${valid.length} ${valid.length === 1 ? 'person' : 'people'}`;
     if (!window.confirm(`${status?.dryRun ? 'Test send (nothing is really sent)' : `Send from ${sender.user}`} to ${who}?\n\n“${subject.trim()}”`)) return;
+    const list = valid.map(({ email, name }) => ({ email, name }));
+    const size = status?.batchSize || 20;
+    const mail = { subject, message, ...(gmail ? { gmail } : {}) };
+    let sent = 0;
+    const failed = [];
+    let stopped = '';
+    setJob({ status: 'sending', total: list.length, sent: 0, failed: [] });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    // send a small batch at a time; each request finishes in a few seconds
+    for (let i = 0; i < list.length; i += size) {
+      const batch = list.slice(i, i + size);
+      let result;
+      try {
+        result = await sendBatch({ ...mail, recipients: batch });
+      } catch (err) {
+        stopped = errorText(err);
+      }
+      // nothing in this batch went out because of the login, the daily limit or the network: stop here
+      const stopError = result && result.sent === 0 && result.failed.length && result.failed.every((f) => STOP_ERRORS.test(f.error)) ? result.failed[0].error : '';
+      if (stopped || stopError) {
+        stopped ||= stopError;
+        failed.push(...list.slice(i).map((r) => ({ email: r.email, error: stopped })));
+        break;
+      }
+      sent += result.sent;
+      failed.push(...result.failed);
+      setJob({ status: 'sending', total: list.length, sent, failed: [...failed] });
+    }
+
+    const finished = { status: sent === 0 ? 'failed' : 'done', total: list.length, sent, failed };
+    setJob(finished);
+    if (stopped) notify(stopped, 'bad');
     try {
-      setJob(
-        await startCampaign({
-          subject,
-          message,
-          recipients: valid.map(({ email, name }) => ({ email, name })),
-          ...(gmail ? { gmail } : {}),
-        }),
-      );
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      await addSent(status?.database, { subject, message, sender: sender?.user || '', dryRun: Boolean(status?.dryRun), ...finished });
+      setHistoryKey((k) => k + 1);
     } catch (err) {
-      notify(errorText(err), 'bad');
+      notify(`Sent, but not saved in the history: ${errorText(err)}`, 'warn');
     }
   };
 
@@ -190,7 +205,14 @@ export default function App() {
       <div className="card mx-auto max-w-md p-8 text-center">
         <p className="text-[22px] font-semibold">Can’t reach BulkMail</p>
         <p className="mt-2 text-[15px] text-ink-2">
-          The server at <span className="font-mono text-[13px]">{API_URL}</span> is not answering. Start it with <span className="font-mono text-[13px]">npm start</span> in the Backend folder.
+          The server at <span className="font-mono text-[13px]">{SERVER_NAME}</span> is not answering.{' '}
+          {import.meta.env.DEV ? (
+            <>
+              Start it with <span className="font-mono text-[13px]">npm start</span> in the Backend folder.
+            </>
+          ) : (
+            'Try again in a moment.'
+          )}
         </p>
         <button type="button" onClick={loadStatus} className="btn-primary mt-6">
           Try again
